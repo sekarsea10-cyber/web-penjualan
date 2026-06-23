@@ -1,443 +1,224 @@
 <?php
-session_start();
-include 'koneksi.php';
+require __DIR__ . '/koneksi.php';
 
-$id_kategori_count = 0;
-if (isset($_SESSION['keranjang'])) {
-    foreach ($_SESSION['keranjang'] as $item) {
-        $id_kategori_count += $item['jumlah'];
+// Tampilkan landing page saat pertama kali masuk (tamu yang belum "masuk toko").
+if (!is_login() && !isset($_SESSION['entered'])) {
+    if (isset($_GET['enter'])) {
+        $_SESSION['entered'] = 1;
+    } elseif (empty($_GET)) {
+        header('Location: landing.php');
+        exit;
     }
 }
 
-$query_str = "SELECT * FROM produk WHERE 1=1";
-if (isset($_GET['search']) && $_GET['search'] != '') {
-    $search = mysqli_real_escape_string($conn, $_GET['search']);
-    $query_str .= " AND (nama_produk LIKE '%$search%' OR deskripsi LIKE '%$search%')";
+$search   = trim($_GET['search'] ?? '');
+$kategori = isset($_GET['kategori']) ? (int)$_GET['kategori'] : 0;
+$sort     = $_GET['sort'] ?? '';
+$is_filter = ($search !== '' || $kategori > 0 || $sort !== '');
+
+// ---- Query produk utama (dengan filter & sort) ----
+$where = []; $params = [];
+if ($search !== '') {
+    $where[] = '(nama_produk LIKE ? OR brand LIKE ? OR deskripsi LIKE ?)';
+    $kw = '%' . $search . '%';
+    array_push($params, $kw, $kw, $kw);
 }
-if (isset($_GET['kategori']) && $_GET['kategori'] != '') {
-    $kategori = mysqli_real_escape_string($conn, $_GET['kategori']);
-    $query_str .= " AND id_kategori = '$kategori'";
+if ($kategori > 0) {
+    $where[] = 'id_kategori = ?';
+    $params[] = $kategori;
 }
-$query_str .= " ORDER BY id DESC";
-$data = mysqli_query($conn, $query_str);
+$where_sql = $where ? ('WHERE ' . implode(' AND ', $where)) : '';
+
+switch ($sort) {
+    case 'termurah': $order = 'harga ASC'; break;
+    case 'termahal': $order = 'harga DESC'; break;
+    case 'terlaris': $order = 'terjual DESC'; break;
+    case 'rating':   $order = 'rating DESC'; break;
+    default:         $order = 'id DESC';
+}
+$produk_utama = db_all("SELECT * FROM produk $where_sql ORDER BY $order", $params);
+
+$kat_aktif = $kategori > 0 ? db_one('SELECT * FROM kategori WHERE id_kategori = ?', [$kategori]) : null;
+$page_title = $is_filter
+    ? (($search !== '' ? "Pencarian \"$search\"" : ($kat_aktif['nama_kategori'] ?? 'Produk')) . ' — ' . brand_name())
+    : (brand_name() . ' — Belanja Fashion Online Terlengkap');
+$active_kat = $kategori > 0 ? $kategori : null;
+
+require __DIR__ . '/includes/header.php';
 ?>
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Style Studio</title>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
-    <style>
-        :root {
-            --brand: #C97B8A;
-            --brand-hover: #B5677A;
-            --brand-pale: #F7EAED;
-            --text: #1A1A1A;
-            --muted: #777777;
-            --light: #AAAAAA;
-            --border: #E5E5E5;
-            --bg: #FAFAF9;
-        }
-        *, *::before, *::after { box-sizing: border-box; }
-        body {
-            font-family: 'DM Sans', sans-serif;
-            font-size: 14px;
-            line-height: 1.65;
-            color: var(--text);
-            background: #fff;
-            -webkit-font-smoothing: antialiased;
-            margin: 0;
-        }
-        a { text-decoration: none; color: inherit; }
 
-        /* Announcement */
-        .announcement {
-            background: var(--text);
-            color: rgba(255,255,255,0.85);
-            font-size: 12px;
-            text-align: center;
-            padding: 9px 16px;
-            font-weight: 400;
-            letter-spacing: 0.3px;
-        }
-
-        /* Navbar */
-        .site-nav {
-            background: #fff;
-            border-bottom: 1px solid var(--border);
-            position: sticky;
-            top: 0;
-            z-index: 100;
-        }
-        .nav-inner {
-            max-width: 1280px;
-            margin: 0 auto;
-            padding: 0 24px;
-            display: flex;
-            align-items: center;
-            height: 62px;
-            gap: 24px;
-        }
-        .brand {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 21px;
-            font-weight: 600;
-            color: var(--text);
-            flex-shrink: 0;
-            letter-spacing: 0;
-        }
-        .nav-links {
-            display: flex;
-            list-style: none;
-            margin: 0;
-            padding: 0;
-            flex: 1;
-            justify-content: center;
-        }
-        .nav-links a {
-            padding: 0 14px;
-            height: 62px;
-            display: flex;
-            align-items: center;
-            font-size: 13px;
-            color: var(--muted);
-            transition: color 0.15s;
-            white-space: nowrap;
-        }
-        .nav-links a:hover, .nav-links a.active { color: var(--text); }
-        .nav-actions {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex-shrink: 0;
-        }
-        .nav-actions form {
-            display: flex;
-            align-items: center;
-        }
-        .search-input {
-            border: 1px solid var(--border);
-            border-right: none;
-            padding: 7px 12px;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 13px;
-            outline: none;
-            width: 180px;
-            color: var(--text);
-            background: var(--bg);
-            transition: border-color 0.15s;
-        }
-        .search-input:focus { border-color: var(--brand); background: #fff; }
-        .search-btn {
-            border: 1px solid var(--border);
-            border-left: none;
-            background: var(--bg);
-            padding: 7px 10px;
-            cursor: pointer;
-            color: var(--muted);
-            font-size: 14px;
-            transition: color 0.15s;
-        }
-        .search-btn:hover { color: var(--brand); }
-        .nav-icon-btn {
-            width: 36px;
-            height: 36px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: var(--text);
-            font-size: 17px;
-            position: relative;
-            transition: color 0.15s;
-        }
-        .nav-icon-btn:hover { color: var(--brand); }
-        .cart-badge {
-            position: absolute;
-            top: 2px;
-            right: 2px;
-            background: var(--brand);
-            color: white;
-            font-size: 9px;
-            width: 16px;
-            height: 16px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 500;
-        }
-
-        /* Dropdown */
-        .dropdown { position: relative; }
-        .dropdown-menu {
-            display: none;
-            position: absolute;
-            right: 0;
-            top: calc(100% + 4px);
-            background: #fff;
-            border: 1px solid var(--border);
-            min-width: 180px;
-            padding: 6px 0;
-            z-index: 200;
-            box-shadow: 0 4px 16px rgba(0,0,0,0.08);
-        }
-        .dropdown:hover .dropdown-menu { display: block; }
-        .dropdown-header {
-            padding: 10px 16px;
-            border-bottom: 1px solid var(--border);
-            margin-bottom: 4px;
-        }
-        .dropdown-header .dname { font-size: 13px; font-weight: 500; color: var(--text); }
-        .dropdown-header .duser { font-size: 12px; color: var(--muted); }
-        .dropdown-item {
-            display: block;
-            padding: 8px 16px;
-            font-size: 13px;
-            color: var(--text);
-            transition: background 0.15s;
-        }
-        .dropdown-item:hover { background: var(--bg); }
-        .dropdown-item.danger { color: #C05050; }
-
-        /* Hero */
-        .hero {
-            height: 52vh;
-            min-height: 340px;
-            background: linear-gradient(to bottom, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.42) 100%),
-                        url('https://images.unsplash.com/photo-1483985988355-763728e1935b?q=80&w=2070') center/cover;
-            display: flex;
-            align-items: flex-end;
-            padding: 0 0 52px 64px;
-        }
-        .hero-content h1 {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 52px;
-            font-weight: 500;
-            color: #fff;
-            line-height: 1.1;
-            letter-spacing: 0;
-            margin-bottom: 12px;
-        }
-        .hero-content p {
-            color: rgba(255,255,255,0.75);
-            font-size: 14px;
-            font-weight: 300;
-            margin-bottom: 24px;
-        }
-        .btn-hero {
-            display: inline-block;
-            background: #fff;
-            color: var(--text);
-            padding: 11px 28px;
-            font-size: 13px;
-            font-weight: 500;
-            transition: background 0.2s;
-        }
-        .btn-hero:hover { background: var(--brand-pale); }
-
-        /* Content */
-        .content-wrap {
-            max-width: 1280px;
-            margin: 0 auto;
-            padding: 52px 24px 80px;
-        }
-        .section-label {
-            font-size: 11px;
-            font-weight: 500;
-            color: var(--muted);
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            margin-bottom: 6px;
-        }
-        .section-title {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 28px;
-            font-weight: 500;
-            color: var(--text);
-            margin-bottom: 36px;
-            padding-bottom: 18px;
-            border-bottom: 1px solid var(--border);
-        }
-
-        /* Product Grid */
-        .product-grid {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 28px 20px;
-        }
-        .product-card { display: block; cursor: pointer; }
-        .product-img-wrap {
-            aspect-ratio: 3/4;
-            background: var(--bg);
-            overflow: hidden;
-            margin-bottom: 14px;
-            position: relative;
-        }
-        .product-img-wrap img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            transition: transform 0.5s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-        }
-        .product-card:hover .product-img-wrap img { transform: scale(1.04); }
-        .no-image {
-            width: 100%;
-            height: 100%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: var(--light);
-            font-size: 12px;
-        }
-        .product-vendor { font-size: 11px; color: var(--light); margin-bottom: 4px; }
-        .product-name {
-            font-size: 14px;
-            color: var(--text);
-            margin-bottom: 6px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .product-price { font-size: 14px; font-weight: 500; color: var(--brand); }
-
-        /* Empty state */
-        .empty-state { text-align: center; padding: 80px 0; color: var(--muted); }
-        .empty-state p { margin-bottom: 16px; }
-        .btn-outline {
-            display: inline-block;
-            border: 1px solid var(--text);
-            color: var(--text);
-            padding: 10px 24px;
-            font-size: 13px;
-            transition: all 0.2s;
-        }
-        .btn-outline:hover { background: var(--text); color: #fff; }
-
-        /* Footer */
-        .site-footer {
-            background: var(--bg);
-            border-top: 1px solid var(--border);
-            padding: 44px 24px 24px;
-            text-align: center;
-        }
-        .site-footer .footer-brand {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 20px;
-            font-weight: 500;
-            color: var(--text);
-            margin-bottom: 8px;
-        }
-        .site-footer p { font-size: 12px; color: var(--muted); margin: 0; }
-
-        @media (max-width: 768px) {
-            .product-grid { grid-template-columns: repeat(2, 1fr); }
-            .hero-content h1 { font-size: 36px; }
-            .hero { padding: 0 0 36px 24px; }
-            .nav-links { display: none; }
-        }
-    </style>
-</head>
-<body>
-
-<div class="announcement">Gratis ongkir untuk pembelian pertama — kode: PINKLAVA</div>
-
-<nav class="site-nav">
-    <div class="nav-inner">
-        <a class="brand" href="index.php">Style Studio</a>
-        <ul class="nav-links">
-            <li><a href="index.php" class="<?= !isset($_GET['kategori']) && !isset($_GET['search']) ? 'active' : '' ?>">Semua</a></li>
-            <li><a href="index.php?kategori=1" class="<?= (isset($_GET['kategori']) && $_GET['kategori']=='1') ? 'active' : '' ?>">Kaos</a></li>
-            <li><a href="index.php?kategori=2" class="<?= (isset($_GET['kategori']) && $_GET['kategori']=='2') ? 'active' : '' ?>">Kemeja</a></li>
-            <li><a href="index.php?kategori=3" class="<?= (isset($_GET['kategori']) && $_GET['kategori']=='3') ? 'active' : '' ?>">Jaket</a></li>
-            <li><a href="index.php?kategori=4" class="<?= (isset($_GET['kategori']) && $_GET['kategori']=='4') ? 'active' : '' ?>">Celana</a></li>
-        </ul>
-        <div class="nav-actions">
-            <form action="index.php" method="GET">
-                <input type="text" name="search" class="search-input" placeholder="Cari produk..." value="<?= isset($_GET['search']) ? htmlspecialchars($_GET['search']) : '' ?>">
-                <button type="submit" class="search-btn"><i class="bi bi-search"></i></button>
-            </form>
-            <?php if(isset($_SESSION['status']) && $_SESSION['status'] == "login"): ?>
-                <div class="dropdown">
-                    <a href="#" class="nav-icon-btn"><i class="bi bi-person"></i></a>
-                    <div class="dropdown-menu">
-                        <div class="dropdown-header">
-                            <div class="dname"><?= htmlspecialchars($_SESSION['nama_lengkap']); ?></div>
-                            <div class="duser">@<?= htmlspecialchars($_SESSION['username']); ?></div>
-                        </div>
-                        <?php if($_SESSION['role'] == 'admin'): ?>
-                            <a href="admin.php" class="dropdown-item">Dashboard Admin</a>
-                        <?php endif; ?>
-                        <a href="logout.php" class="dropdown-item danger">Keluar</a>
-                    </div>
+<?php if (!$is_filter): ?>
+<!-- ====================== HOMEPAGE LENGKAP ====================== -->
+<div class="container home-top">
+    <!-- Hero slider -->
+    <div class="hero">
+        <div class="hero-track">
+            <div class="hero-slide" style="background-image:linear-gradient(110deg, rgba(13,148,136,.82) 0%, rgba(15,118,110,.45) 45%, rgba(15,118,110,.12) 100%), url('assets/img/hero1.jpg');">
+                <div class="hero-body">
+                    <span class="hero-eyebrow"><i class="bi bi-stars"></i> Koleksi Terbaru 2026</span>
+                    <h1>Gaya Baru,<br>Harga Bersahabat</h1>
+                    <p>Ribuan produk fashion original dari brand favorit. Diskon hingga 50% + gratis ongkir se-Indonesia.</p>
+                    <a href="#flash" class="btn btn-light btn-lg"><i class="bi bi-lightning-charge-fill"></i> Belanja Sekarang</a>
                 </div>
-            <?php else: ?>
-                <a href="login.php" class="nav-icon-btn"><i class="bi bi-person"></i></a>
-            <?php endif; ?>
-            <a href="keranjang.php" class="nav-icon-btn">
-                <i class="bi bi-bag"></i>
-                <?php if($id_kategori_count > 0): ?>
-                    <span class="cart-badge"><?= $id_kategori_count; ?></span>
-                <?php endif; ?>
-            </a>
+            </div>
+            <div class="hero-slide" style="background-image:linear-gradient(110deg, rgba(8,145,178,.8) 0%, rgba(13,148,136,.5) 45%, rgba(13,148,136,.12) 100%), url('assets/img/hero2.jpg');">
+                <div class="hero-body">
+                    <span class="hero-eyebrow"><i class="bi bi-disc-fill"></i> Sneakers Mania</span>
+                    <h1>Langkah Stylish<br>Setiap Hari</h1>
+                    <p>Nike, Adidas, Converse, Compass, hingga Vans. Temukan sepatu impianmu dengan harga terbaik.</p>
+                    <a href="index.php?kategori=5" class="btn btn-light btn-lg"><i class="bi bi-arrow-right"></i> Lihat Sepatu</a>
+                </div>
+            </div>
+            <div class="hero-slide" style="background-image:linear-gradient(110deg, rgba(15,118,110,.85) 0%, rgba(13,148,136,.45) 40%, rgba(249,115,22,.28) 100%), url('assets/img/hero3.jpg');">
+                <div class="hero-body">
+                    <span class="hero-eyebrow"><i class="bi bi-snow"></i> Outerwear Season</span>
+                    <h1>Hangat &amp;<br>Tetap Keren</h1>
+                    <p>Jaket &amp; hoodie pilihan untuk segala cuaca. Mulai dari Uniqlo Ultra Light Down hingga Eiger.</p>
+                    <a href="index.php?kategori=3" class="btn btn-light btn-lg"><i class="bi bi-arrow-right"></i> Lihat Jaket</a>
+                </div>
+            </div>
+        </div>
+        <button class="hero-arrow prev" aria-label="Sebelumnya"><i class="bi bi-chevron-left"></i></button>
+        <button class="hero-arrow next" aria-label="Berikutnya"><i class="bi bi-chevron-right"></i></button>
+        <div class="hero-dots">
+            <button class="hero-dot active" aria-label="Slide 1"></button>
+            <button class="hero-dot" aria-label="Slide 2"></button>
+            <button class="hero-dot" aria-label="Slide 3"></button>
         </div>
     </div>
-</nav>
 
-<?php if(!isset($_GET['search']) && !isset($_GET['kategori'])): ?>
-<div class="hero">
-    <div class="hero-content">
-        <h1>New<br><em>Arrivals</em></h1>
-        <p>Koleksi terbaru — baju &amp; celana paling trendi</p>
-        <a href="index.php?kategori=1" class="btn-hero">Lihat Koleksi</a>
+    <!-- Service strip -->
+    <div class="service-strip">
+        <div class="service-card"><div class="ic ic-orange"><i class="bi bi-truck"></i></div><div><h4>Gratis Ongkir</h4><p>Min. belanja Rp100rb</p></div></div>
+        <div class="service-card"><div class="ic ic-blue"><i class="bi bi-shield-check"></i></div><div><h4>100% Original</h4><p>Garansi keaslian</p></div></div>
+        <div class="service-card"><div class="ic ic-teal"><i class="bi bi-arrow-repeat"></i></div><div><h4>Mudah Retur</h4><p>7 hari pengembalian</p></div></div>
+        <div class="service-card"><div class="ic ic-amber"><i class="bi bi-headset"></i></div><div><h4>Bantuan 24/7</h4><p>Layanan pelanggan</p></div></div>
+    </div>
+
+    <!-- Category circles -->
+    <div class="section">
+        <div class="section-head"><div class="title"><i class="bi bi-grid-3x3-gap-fill"></i> Kategori Pilihan</div></div>
+        <div class="cat-circles">
+            <?php foreach (kategori_all() as $k): ?>
+                <a href="index.php?kategori=<?= $k['id_kategori'] ?>" class="cat-circle">
+                    <span class="bubble"><i class="bi <?= e($k['icon']) ?>"></i></span>
+                    <span><?= e($k['nama_kategori']) ?></span>
+                </a>
+            <?php endforeach; ?>
+        </div>
+    </div>
+
+    <!-- Voucher -->
+    <?php $vouchers = db_all('SELECT * FROM voucher WHERE aktif = 1 LIMIT 4'); ?>
+    <?php if ($vouchers): ?>
+    <div class="section">
+        <div class="section-head"><div class="title"><i class="bi bi-ticket-perforated-fill"></i> Voucher Hemat</div></div>
+        <div class="voucher-row">
+            <?php foreach ($vouchers as $v): ?>
+                <div class="voucher">
+                    <span class="vic"><i class="bi bi-ticket-perforated-fill"></i></span>
+                    <span class="vcode"><?= e($v['kode']) ?></span>
+                    <span class="vdesc"><?= e($v['deskripsi']) ?></span>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <!-- Flash sale -->
+    <?php $flash_prod = db_all('SELECT * FROM produk WHERE is_flash_sale = 1 ORDER BY terjual DESC LIMIT 10'); ?>
+    <?php if ($flash_prod): ?>
+    <div class="flash" id="flash">
+        <div class="flash-head">
+            <div class="flash-title"><i class="bi bi-lightning-charge-fill"></i> FLASH SALE</div>
+            <div class="countdown" id="countdown">
+                <span class="lbl">Berakhir dalam</span>
+                <span class="cd-box cd-h">00</span><span class="sep">:</span>
+                <span class="cd-box cd-m">00</span><span class="sep">:</span>
+                <span class="cd-box cd-s">00</span>
+            </div>
+            <a href="index.php?sort=terlaris" class="more flash-more">Lihat Semua <i class="bi bi-chevron-right"></i></a>
+        </div>
+        <div class="product-grid">
+            <?php foreach (array_slice($flash_prod, 0, 5) as $p) { include __DIR__ . '/includes/product_card.php'; } ?>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <!-- Promo banners -->
+    <div class="promo-2">
+        <div class="promo-card p1">
+            <i class="bi bi-bag-heart-fill deco"></i>
+            <h3>Diskon Member Baru</h3>
+            <p>Daftar sekarang &amp; dapatkan potongan Rp50.000 untuk pesanan pertamamu.</p>
+            <a href="register.php" class="btn btn-light">Daftar Gratis</a>
+        </div>
+        <div class="promo-card p2">
+            <i class="bi bi-percent deco"></i>
+            <h3>Brand Lokal Kebanggaan</h3>
+            <p>Erigo, Compass, Eiger, Bodypack &amp; lainnya. Dukung produk Indonesia!</p>
+            <a href="index.php?search=Erigo" class="btn btn-light">Jelajahi</a>
+        </div>
+    </div>
+
+    <!-- Rekomendasi -->
+    <div class="section">
+        <div class="section-head">
+            <div class="title"><i class="bi bi-fire"></i> Rekomendasi Untukmu</div>
+            <a href="index.php?sort=terlaris" class="more">Lihat Semua <i class="bi bi-chevron-right"></i></a>
+        </div>
+        <div class="product-grid">
+            <?php foreach ($produk_utama as $p) { include __DIR__ . '/includes/product_card.php'; } ?>
+        </div>
+    </div>
+</div>
+
+<?php else: ?>
+<!-- ====================== HASIL FILTER / PENCARIAN ====================== -->
+<div class="container page-pad">
+    <div class="crumb">
+        <a href="index.php">Beranda</a> <i class="bi bi-chevron-right"></i>
+        <span><?= $search !== '' ? 'Pencarian: ' . e($search) : ($kat_aktif ? e($kat_aktif['nama_kategori']) : 'Semua Produk') ?></span>
+    </div>
+
+    <div class="section" style="margin-top:18px">
+        <div class="section-head">
+            <div class="title">
+                <i class="bi bi-<?= $search !== '' ? 'search' : 'collection' ?>"></i>
+                <?php
+                    if ($search !== '') echo 'Hasil untuk "' . e($search) . '"';
+                    elseif ($kat_aktif) echo e($kat_aktif['nama_kategori']);
+                    else echo 'Semua Produk';
+                ?>
+                <span style="font-size:14px;font-weight:600;color:var(--muted)">(<?= count($produk_utama) ?> produk)</span>
+            </div>
+            <form method="GET" style="display:flex;gap:8px;align-items:center">
+                <?php if ($search !== ''): ?><input type="hidden" name="search" value="<?= e($search) ?>"><?php endif; ?>
+                <?php if ($kategori > 0): ?><input type="hidden" name="kategori" value="<?= $kategori ?>"><?php endif; ?>
+                <label for="sort" style="font-size:13px;color:var(--muted);font-weight:600">Urutkan:</label>
+                <select name="sort" id="sort" class="input" style="width:auto;padding:8px 32px 8px 12px" onchange="this.form.submit()">
+                    <option value="">Terbaru</option>
+                    <option value="terlaris" <?= $sort==='terlaris'?'selected':'' ?>>Terlaris</option>
+                    <option value="rating" <?= $sort==='rating'?'selected':'' ?>>Rating Tertinggi</option>
+                    <option value="termurah" <?= $sort==='termurah'?'selected':'' ?>>Harga Termurah</option>
+                    <option value="termahal" <?= $sort==='termahal'?'selected':'' ?>>Harga Tertinggi</option>
+                </select>
+            </form>
+        </div>
+
+        <?php if ($produk_utama): ?>
+            <div class="product-grid">
+                <?php foreach ($produk_utama as $p) { include __DIR__ . '/includes/product_card.php'; } ?>
+            </div>
+        <?php else: ?>
+            <div class="empty">
+                <i class="bi bi-search"></i>
+                <p>Produk tidak ditemukan. Coba kata kunci atau kategori lain.</p>
+                <a href="index.php" class="btn btn-primary">Kembali ke Beranda</a>
+            </div>
+        <?php endif; ?>
     </div>
 </div>
 <?php endif; ?>
 
-<div class="content-wrap">
-    <?php if(isset($_GET['search']) || isset($_GET['kategori'])): ?>
-        <div class="section-label">Hasil Pencarian</div>
-    <?php else: ?>
-        <div class="section-label">Rekomendasi</div>
-    <?php endif; ?>
-    <div class="section-title">
-        <?php
-            if(isset($_GET['search'])) echo "\"" . htmlspecialchars($_GET['search']) . "\"";
-            else if(isset($_GET['kategori'])) echo "Koleksi Pilihan";
-            else echo "Pilihan Untukmu";
-        ?>
-    </div>
-    
-    <?php if(mysqli_num_rows($data) > 0): ?>
-    <div class="product-grid">
-        <?php while($row = mysqli_fetch_assoc($data)): ?>
-        <a href="detail_produk.php?id=<?= $row['id']; ?>" class="product-card">
-            <div class="product-img-wrap">
-                <?php if($row['gambar'] != ""): ?>
-                    <img src="<?= $row['gambar']; ?>" alt="<?= htmlspecialchars($row['nama_produk']); ?>">
-                <?php else: ?>
-                    <div class="no-image">Tidak ada gambar</div>
-                <?php endif; ?>
-            </div>
-            <div class="product-vendor">Style Studio</div>
-            <div class="product-name"><?= htmlspecialchars($row['nama_produk']); ?></div>
-            <div class="product-price">Rp <?= number_format($row['harga'], 0, ",", "."); ?></div>
-        </a>
-        <?php endwhile; ?>
-    </div>
-    <?php else: ?>
-    <div class="empty-state">
-        <p>Produk tidak ditemukan.</p>
-        <a href="index.php" class="btn-outline">Lihat Semua Produk</a>
-    </div>
-    <?php endif; ?>
-</div>
-
-<footer class="site-footer">
-    <div class="footer-brand">Style Studio</div>
-    <p>&copy; 2026 Style Studio. All rights reserved.</p>
-</footer>
-
-</body>
-</html>
+<?php require __DIR__ . '/includes/footer.php'; ?>

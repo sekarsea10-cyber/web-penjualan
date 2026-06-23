@@ -1,0 +1,10 @@
+# Database SQLite (dibuat otomatis saat aplikasi pertama dijalankan)
+/database/
+
+# File gambar produk yang di-upload admin
+/image/prd_*
+
+# OS / editor
+Thumbs.db
+.DS_Store
+*.log

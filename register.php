@@ -1,194 +1,110 @@
 <?php
-session_start();
-include 'koneksi.php';
+require __DIR__ . '/koneksi.php';
 
-if(isset($_POST['daftar'])){
-    $nama_lengkap = mysqli_real_escape_string($conn, $_POST['nama_lengkap']);
-    $username     = mysqli_real_escape_string($conn, $_POST['username']);
-    $password     = $_POST['password'];
-    $hashed_pass  = password_hash($password, PASSWORD_DEFAULT);
+if (is_login()) {
+    header('Location: index.php');
+    exit;
+}
 
-    $cek_user = mysqli_query($conn, "SELECT * FROM tb_user WHERE username='$username'");
-    if(mysqli_num_rows($cek_user) > 0){
-        $error = "Username sudah digunakan, silakan pilih yang lain.";
+$error = '';
+if (isset($_POST['daftar'])) {
+    $nama     = trim($_POST['nama_lengkap'] ?? '');
+    $username = trim($_POST['username'] ?? '');
+    $email    = trim($_POST['email'] ?? '');
+    $no_hp    = trim($_POST['no_hp'] ?? '');
+    $password = $_POST['password'] ?? '';
+
+    if (strlen($username) < 3) {
+        $error = 'Username minimal 3 karakter.';
+    } elseif (strlen($password) < 6) {
+        $error = 'Password minimal 6 karakter.';
+    } elseif (db_one('SELECT id FROM tb_user WHERE username = ?', [$username])) {
+        $error = 'Username sudah digunakan, silakan pilih yang lain.';
     } else {
-        $query = "INSERT INTO tb_user (username, password, nama_lengkap, role)
-                  VALUES ('$username', '$hashed_pass', '$nama_lengkap', 'pelanggan')";
-        $simpan = mysqli_query($conn, $query);
-        if($simpan){
-            echo "<script>alert('Pendaftaran berhasil! Silakan login.'); window.location='login.php';</script>";
-            exit;
-        } else {
-            $error = "Pendaftaran gagal, coba lagi.";
-        }
+        dbq(
+            'INSERT INTO tb_user (username, password, nama_lengkap, email, no_hp, role) VALUES (?,?,?,?,?,?)',
+            [$username, password_hash($password, PASSWORD_DEFAULT), $nama, $email, $no_hp, 'pelanggan']
+        );
+        set_flash('success', 'Pendaftaran berhasil! Silakan masuk dengan akun barumu.');
+        header('Location: login.php');
+        exit;
     }
 }
+
+$page_title = 'Daftar — ' . brand_name();
 ?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Buat Akun — Style Studio</title>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --brand: #C97B8A;
-            --brand-hover: #B5677A;
-            --text: #1A1A1A;
-            --muted: #777;
-            --border: #E5E5E5;
-            --bg: #FAFAF9;
-        }
-        *, *::before, *::after { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 14px;
-            line-height: 1.65;
-            color: var(--text);
-            -webkit-font-smoothing: antialiased;
-            background: #fff;
-            height: 100vh;
-            display: flex;
-        }
-        a { text-decoration: none; color: inherit; }
-
-        .auth-visual {
-            flex: 0 0 44%;
-            background: linear-gradient(160deg, rgba(0,0,0,0.20), rgba(0,0,0,0.48)),
-                        url('https://images.unsplash.com/photo-1469334031218-e382a71b716b?q=80&w=2070') center/cover;
-            display: flex;
-            flex-direction: column;
-            justify-content: flex-end;
-            padding: 40px 44px;
-        }
-        .auth-visual .visual-brand {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 32px;
-            font-weight: 500;
-            color: #fff;
-            line-height: 1.15;
-            margin-bottom: 10px;
-        }
-        .auth-visual .visual-sub {
-            font-size: 13px;
-            color: rgba(255,255,255,0.65);
-            font-weight: 300;
-        }
-
-        .auth-form-wrap {
-            flex: 1;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 40px;
-        }
-        .auth-form-inner { width: 100%; max-width: 360px; }
-        .auth-form-inner h1 {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 26px;
-            font-weight: 500;
-            margin-bottom: 6px;
-        }
-        .auth-form-inner .sub {
-            font-size: 13px;
-            color: var(--muted);
-            margin-bottom: 36px;
-        }
-        .form-group { margin-bottom: 20px; }
-        .form-label {
-            display: block;
-            font-size: 12px;
-            font-weight: 500;
-            color: var(--muted);
-            margin-bottom: 6px;
-            text-transform: uppercase;
-            letter-spacing: 0.4px;
-        }
-        .form-input {
-            width: 100%;
-            border: 1px solid var(--border);
-            padding: 10px 14px;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 14px;
-            color: var(--text);
-            background: #fff;
-            outline: none;
-            transition: border-color 0.15s;
-        }
-        .form-input:focus { border-color: var(--brand); }
-        .btn-submit {
-            width: 100%;
-            background: var(--text);
-            color: #fff;
-            border: none;
-            padding: 13px;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-            transition: background 0.2s;
-            margin-top: 8px;
-        }
-        .btn-submit:hover { background: #333; }
-        .auth-footer {
-            text-align: center;
-            margin-top: 24px;
-            font-size: 13px;
-            color: var(--muted);
-        }
-        .auth-footer a { color: var(--brand); font-weight: 500; }
-        .auth-footer a:hover { color: var(--brand-hover); }
-        .alert-error {
-            background: #FEF2F2;
-            border: 1px solid #FECACA;
-            color: #991B1B;
-            padding: 10px 14px;
-            font-size: 13px;
-            margin-bottom: 20px;
-        }
-
-        @media (max-width: 768px) { .auth-visual { display: none; } }
-    </style>
+    <title><?= e($page_title) ?></title>
+    <link rel="icon" type="image/png" href="assets/img/favicon.png">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
+    <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
-
-<div class="auth-visual">
-    <div class="visual-brand">Style<br>Studio</div>
-    <div class="visual-sub">Bergabung dan nikmati koleksi terbaik kami.</div>
-</div>
-
-<div class="auth-form-wrap">
-    <div class="auth-form-inner">
-        <h1>Buat akun baru</h1>
-        <p class="sub">Daftar gratis dan mulai berbelanja</p>
-
-        <?php if(isset($error)): ?>
-            <div class="alert-error"><?= $error; ?></div>
-        <?php endif; ?>
-
-        <form action="" method="POST">
-            <div class="form-group">
-                <label class="form-label">Nama Lengkap</label>
-                <input type="text" name="nama_lengkap" class="form-input" required placeholder="Nama lengkap kamu">
+<?php require __DIR__ . '/includes/preloader.php'; ?>
+<div class="auth">
+    <div class="auth-visual">
+        <a href="index.php" class="logo"><span class="logo-mark img-mark"><img src="assets/img/favicon.png" alt=""></span><?= brand_html() ?></a>
+        <div class="av-mid">
+            <h2>Bergabung &amp;<br>mulai berbelanja.</h2>
+            <p>Buat akun gratis dan dapatkan voucher Rp50.000 untuk pesanan pertamamu.</p>
+            <div class="auth-feats">
+                <div><i class="bi bi-gift"></i> Bonus member baru Rp50rb</div>
+                <div><i class="bi bi-heart"></i> Simpan produk favorit</div>
+                <div><i class="bi bi-bell"></i> Notifikasi promo eksklusif</div>
             </div>
-            <div class="form-group">
-                <label class="form-label">Username</label>
-                <input type="text" name="username" class="form-input" required placeholder="Buat username">
-            </div>
-            <div class="form-group">
-                <label class="form-label">Password</label>
-                <input type="password" name="password" class="form-input" required placeholder="Buat password">
-            </div>
-            <button type="submit" name="daftar" class="btn-submit">Buat Akun</button>
-        </form>
+        </div>
+        <div style="opacity:.85;font-size:13px;position:relative;z-index:2">&copy; <?= date('Y') ?> <?= e(brand_name()) ?></div>
+    </div>
 
-        <div class="auth-footer">
-            Sudah punya akun? <a href="login.php">Masuk di sini</a>
+    <div class="auth-form-wrap">
+        <div class="auth-card">
+            <h1>Buat Akun</h1>
+            <p class="sub">Sudah punya akun? <a href="login.php" style="color:var(--primary);font-weight:700">Masuk di sini</a></p>
+
+            <?php if ($error): ?>
+                <div class="alert alert-error"><i class="bi bi-exclamation-circle-fill"></i> <?= e($error) ?></div>
+            <?php endif; ?>
+
+            <form method="POST">
+                <div class="field">
+                    <label>Nama Lengkap</label>
+                    <div class="field-input"><i class="bi bi-person-badge"></i>
+                        <input type="text" name="nama_lengkap" class="input" required placeholder="Nama lengkap kamu" value="<?= e($_POST['nama_lengkap'] ?? '') ?>"></div>
+                </div>
+                <div class="field">
+                    <label>Username</label>
+                    <div class="field-input"><i class="bi bi-at"></i>
+                        <input type="text" name="username" class="input" required placeholder="Buat username (min. 3 karakter)" value="<?= e($_POST['username'] ?? '') ?>"></div>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label>Email <span style="color:var(--faint);font-weight:400">(opsional)</span></label>
+                        <div class="field-input"><i class="bi bi-envelope"></i>
+                            <input type="email" name="email" class="input" placeholder="email@contoh.com" value="<?= e($_POST['email'] ?? '') ?>"></div>
+                    </div>
+                    <div class="field">
+                        <label>No. HP <span style="color:var(--faint);font-weight:400">(opsional)</span></label>
+                        <div class="field-input"><i class="bi bi-telephone"></i>
+                            <input type="text" name="no_hp" class="input" placeholder="08xxxxxxxxxx" value="<?= e($_POST['no_hp'] ?? '') ?>"></div>
+                    </div>
+                </div>
+                <div class="field">
+                    <label>Password</label>
+                    <div class="field-input"><i class="bi bi-lock"></i>
+                        <input type="password" name="password" class="input" required placeholder="Min. 6 karakter">
+                        <button type="button" class="toggle-pass" aria-label="Tampilkan password"><i class="bi bi-eye"></i></button>
+                    </div>
+                </div>
+                <button type="submit" name="daftar" class="btn btn-primary btn-block btn-lg"><i class="bi bi-person-plus"></i> Buat Akun</button>
+            </form>
         </div>
     </div>
 </div>
-
+<script src="assets/js/main.js"></script>
 </body>
 </html>

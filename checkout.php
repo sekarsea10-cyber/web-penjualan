@@ -1,212 +1,254 @@
 <?php
-session_start();
-include 'koneksi.php';
+require __DIR__ . '/koneksi.php';
+require_login();
 
-if (empty($_SESSION['keranjang'])) {
-    header("Location: index.php"); exit;
+if (empty(cart_items())) {
+    set_flash('warning', 'Keranjang kosong. Yuk belanja dulu!');
+    header('Location: index.php');
+    exit;
 }
 
-$total_belanja = 0;
-foreach ($_SESSION['keranjang'] as $item) {
-    $total_belanja += $item['harga'] * $item['jumlah'];
+$u = current_user();
+$subtotal = cart_total();
+
+// Opsi pengiriman: key => [label, estimasi, ongkir]
+$ongkir_reguler = $subtotal >= 100000 ? 0 : 15000;
+$shipping = [
+    'reguler'  => ['Reguler',  '2–4 hari kerja', $ongkir_reguler],
+    'hemat'    => ['Hemat Kargo', '4–7 hari kerja', 9000],
+    'express'  => ['Express',  '1–2 hari kerja', 25000],
+    'sameday'  => ['Same Day', 'Tiba hari ini',  40000],
+];
+
+// ---- Terapkan / hapus voucher ----
+if (isset($_POST['apply_voucher'])) {
+    $kode = strtoupper(trim($_POST['kode_voucher'] ?? ''));
+    if ($kode === '') {
+        unset($_SESSION['voucher']);
+        set_flash('info', 'Voucher dihapus.');
+    } else {
+        $v = db_one('SELECT * FROM voucher WHERE kode = ? AND aktif = 1', [$kode]);
+        if (!$v) {
+            set_flash('error', 'Kode voucher tidak valid.');
+        } elseif ($subtotal < $v['min_belanja']) {
+            set_flash('error', 'Min. belanja ' . rupiah($v['min_belanja']) . ' untuk voucher ini.');
+        } else {
+            $_SESSION['voucher'] = $v;
+            set_flash('success', 'Voucher ' . $kode . ' berhasil diterapkan!');
+        }
+    }
+    header('Location: checkout.php');
+    exit;
 }
 
+$voucher = $_SESSION['voucher'] ?? null;
+// Validasi ulang voucher terhadap subtotal sekarang
+if ($voucher && $subtotal < $voucher['min_belanja']) {
+    $voucher = null;
+    unset($_SESSION['voucher']);
+}
+
+function hitung_diskon(?array $v, int $subtotal, int $ongkir): array
+{
+    // return [diskon_produk, ongkir_final]
+    if (!$v) return [0, $ongkir];
+    switch ($v['tipe']) {
+        case 'persen':
+            $d = (int)round($subtotal * $v['nilai'] / 100);
+            if (!empty($v['maks_diskon'])) $d = min($d, (int)$v['maks_diskon']);
+            return [$d, $ongkir];
+        case 'ongkir':
+            return [0, 0];
+        default: // nominal
+            return [min((int)$v['nilai'], $subtotal), $ongkir];
+    }
+}
+
+// ---- Proses checkout ----
 if (isset($_POST['proses_checkout'])) {
-    if(!isset($_SESSION['status']) || $_SESSION['status'] != "login"){
-        echo "<script>alert('Silakan login terlebih dahulu!'); window.location='login.php';</script>"; exit;
-    }
-    $nama_pembeli = mysqli_real_escape_string($conn, $_POST['nama_pembeli']);
-    $no_hp        = mysqli_real_escape_string($conn, $_POST['no_hp']);
-    $alamat       = mysqli_real_escape_string($conn, $_POST['alamat']);
-    $user_query = mysqli_query($conn, "SELECT id FROM tb_user WHERE username='{$_SESSION['username']}'");
-    $user_data = mysqli_fetch_assoc($user_query);
-    $id_user = $user_data['id'] ?? null;
+    $nama   = trim($_POST['nama_pembeli'] ?? '');
+    $no_hp  = trim($_POST['no_hp'] ?? '');
+    $alamat = trim($_POST['alamat'] ?? '');
+    $catatan = trim($_POST['catatan'] ?? '');
+    $kirim  = $_POST['pengiriman'] ?? 'reguler';
+    $bayar  = $_POST['pembayaran'] ?? 'transfer';
+    $kirim  = isset($shipping[$kirim]) ? $kirim : 'reguler';
+    $ongkir = $shipping[$kirim][2];
 
-    mysqli_begin_transaction($conn);
+    [$diskon, $ongkir] = hitung_diskon($voucher, $subtotal, $ongkir);
+    $total = max(0, $subtotal + $ongkir - $diskon);
+
+    $pdo = db();
+    $pdo->beginTransaction();
     try {
-        $query_pesanan = "INSERT INTO pesanan (nama_pembeli, no_hp, alamat, total_bayar, status_pesanan, id_user)
-                          VALUES ('$nama_pembeli', '$no_hp', '$alamat', '$total_belanja', 'pending', '$id_user')";
-        mysqli_query($conn, $query_pesanan);
-        $id_pesanan = mysqli_insert_id($conn);
-        foreach ($_SESSION['keranjang'] as $item) {
-            $id_produk = $item['id_produk'];
-            $jumlah = $item['jumlah'];
-            $harga_satuan = $item['harga'];
-            mysqli_query($conn, "INSERT INTO detail_pesanan (id_pesanan, id_produk, jumlah, harga_satuan) VALUES ('$id_pesanan', '$id_produk', '$jumlah', '$harga_satuan')");
-            mysqli_query($conn, "UPDATE produk SET stok = stok - $jumlah WHERE id = '$id_produk'");
+        $kode = buat_kode_pesanan();
+        dbq('INSERT INTO pesanan
+            (kode_pesanan, id_user, nama_pembeli, no_hp, alamat, metode_pengiriman, ongkir, metode_pembayaran, kode_voucher, diskon, subtotal, total_bayar, catatan, status_pesanan, tanggal_pesan)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+            $kode, $u['id'], $nama, $no_hp, $alamat, $shipping[$kirim][0], $ongkir, $bayar,
+            $voucher['kode'] ?? null, $diskon, $subtotal, $total, $catatan, 'pending', date('Y-m-d H:i:s')
+        ]);
+        $id_pesanan = (int)$pdo->lastInsertId();
+
+        foreach (cart_items() as $item) {
+            $sub = $item['harga'] * $item['jumlah'];
+            dbq('INSERT INTO detail_pesanan (id_pesanan, id_produk, nama_produk, gambar, ukuran, jumlah, harga_satuan, subtotal)
+                 VALUES (?,?,?,?,?,?,?,?)', [
+                $id_pesanan, $item['id_produk'], $item['nama_produk'], $item['gambar'],
+                ($item['warna'] ?? '') !== '' ? ($item['warna'] . ' / ' . $item['ukuran']) : $item['ukuran'],
+                $item['jumlah'], $item['harga'], $sub
+            ]);
+            dbq('UPDATE produk SET stok = MAX(0, stok - ?), terjual = terjual + ? WHERE id = ?',
+                [$item['jumlah'], $item['jumlah'], $item['id_produk']]);
         }
-        mysqli_commit($conn);
-        unset($_SESSION['keranjang']);
-        echo "<script>alert('Pesanan berhasil! Admin akan segera memproses.'); window.location='index.php';</script>"; exit;
-    } catch (Exception $e) {
-        mysqli_rollback($conn);
-        echo "<script>alert('Gagal memproses pesanan: " . $e->getMessage() . "'); window.history.back();</script>";
+        $pdo->commit();
+        unset($_SESSION['keranjang'], $_SESSION['voucher']);
+        set_flash('success', 'Pesanan berhasil dibuat! Kode: ' . $kode);
+        header('Location: detail_pesanan.php?id=' . $id_pesanan);
+        exit;
+    } catch (Throwable $ex) {
+        $pdo->rollBack();
+        set_flash('error', 'Gagal memproses pesanan: ' . $ex->getMessage());
+        header('Location: checkout.php');
+        exit;
     }
 }
+
+// Nilai default tampilan (pakai reguler)
+[$diskon_view, $ongkir_view] = hitung_diskon($voucher, $subtotal, $shipping['reguler'][2]);
+$total_view = max(0, $subtotal + $ongkir_view - $diskon_view);
+
+$page_title = 'Checkout — ' . brand_name();
+require __DIR__ . '/includes/header.php';
 ?>
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Checkout — Style Studio</title>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --brand: #C97B8A;
-            --brand-hover: #B5677A;
-            --text: #1A1A1A;
-            --muted: #777;
-            --border: #E5E5E5;
-            --bg: #FAFAF9;
-        }
-        *, *::before, *::after { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 14px;
-            line-height: 1.65;
-            color: var(--text);
-            -webkit-font-smoothing: antialiased;
-            background: #fff;
-        }
-        a { text-decoration: none; color: inherit; }
 
-        header {
-            border-bottom: 1px solid var(--border);
-            padding: 0 24px;
-            height: 62px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .brand {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 21px;
-            font-weight: 600;
-        }
+<div class="container page-pad">
+    <div class="crumb"><a href="index.php">Beranda</a> <i class="bi bi-chevron-right"></i> <a href="keranjang.php">Keranjang</a> <i class="bi bi-chevron-right"></i> <span>Checkout</span></div>
+    <h1 style="font-size:24px;margin:16px 0 18px"><i class="bi bi-shield-check" style="color:var(--primary)"></i> Checkout</h1>
 
-        .checkout-wrap {
-            max-width: 640px;
-            margin: 0 auto;
-            padding: 52px 24px 80px;
-        }
-        .page-title {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 26px;
-            font-weight: 500;
-            margin-bottom: 40px;
-        }
-
-        .form-section { margin-bottom: 36px; }
-        .form-section-title {
-            font-size: 11px;
-            font-weight: 500;
-            text-transform: uppercase;
-            letter-spacing: 0.8px;
-            color: var(--muted);
-            margin-bottom: 16px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid var(--border);
-        }
-        .form-group { margin-bottom: 18px; }
-        .form-label {
-            display: block;
-            font-size: 12px;
-            font-weight: 500;
-            color: var(--muted);
-            margin-bottom: 6px;
-            text-transform: uppercase;
-            letter-spacing: 0.4px;
-        }
-        .form-input, .form-textarea {
-            width: 100%;
-            border: 1px solid var(--border);
-            padding: 10px 14px;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 14px;
-            color: var(--text);
-            background: #fff;
-            outline: none;
-            transition: border-color 0.15s;
-        }
-        .form-input:focus, .form-textarea:focus { border-color: var(--brand); }
-        .form-textarea { resize: vertical; min-height: 96px; }
-
-        .order-summary {
-            background: var(--bg);
-            border: 1px solid var(--border);
-            padding: 20px 24px;
-            margin-bottom: 28px;
-        }
-        .summary-row { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 8px; }
-        .summary-row .label { color: var(--muted); }
-        .summary-total { display: flex; justify-content: space-between; font-size: 15px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-        .summary-total .label { font-weight: 500; }
-        .summary-total .value { font-weight: 600; color: var(--brand); }
-        .payment-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
-
-        .btn-submit {
-            width: 100%;
-            background: var(--brand);
-            color: #fff;
-            border: none;
-            padding: 14px;
-            font-family: 'DM Sans', sans-serif;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-            transition: background 0.2s;
-        }
-        .btn-submit:hover { background: var(--brand-hover); }
-    </style>
-</head>
-<body>
-
-<header>
-    <a href="index.php" class="brand">Style Studio</a>
-</header>
-
-<div class="checkout-wrap">
-    <h1 class="page-title">Checkout</h1>
-
-    <form action="" method="POST">
-        <div class="form-section">
-            <div class="form-section-title">Informasi Pengiriman</div>
-            <div class="form-group">
-                <label class="form-label">Nama Lengkap</label>
-                <input type="text" name="nama_pembeli" class="form-input" required
-                       value="<?= htmlspecialchars($_SESSION['nama_lengkap'] ?? ''); ?>">
+    <form method="POST">
+    <div class="checkout-wrap">
+        <div>
+            <!-- Alamat -->
+            <div class="co-card">
+                <h3><i class="bi bi-geo-alt"></i> Alamat Pengiriman</h3>
+                <div class="grid-2">
+                    <div class="field">
+                        <label>Nama Penerima</label>
+                        <input type="text" name="nama_pembeli" class="input" required value="<?= e($u['nama_lengkap']) ?>">
+                    </div>
+                    <div class="field">
+                        <label>No. HP / WhatsApp</label>
+                        <input type="text" name="no_hp" class="input" required placeholder="08xxxxxxxxxx" value="<?= e($u['no_hp'] ?? '') ?>">
+                    </div>
+                </div>
+                <div class="field" style="margin-bottom:0">
+                    <label>Alamat Lengkap</label>
+                    <textarea name="alamat" class="input" required placeholder="Jalan, nomor, RT/RW, kelurahan, kecamatan, kota, kode pos"><?= e($u['alamat'] ?? '') ?></textarea>
+                </div>
             </div>
-            <div class="form-group">
-                <label class="form-label">No. HP / WhatsApp</label>
-                <input type="text" name="no_hp" class="form-input" required placeholder="08xx xxxx xxxx">
+
+            <!-- Pengiriman -->
+            <div class="co-card">
+                <h3><i class="bi bi-truck"></i> Metode Pengiriman</h3>
+                <?php $first = true; foreach ($shipping as $key => $s): ?>
+                    <label class="opt-radio <?= $first ? 'sel' : '' ?>" data-ongkir="<?= (int)$s[2] ?>">
+                        <input type="radio" name="pengiriman" value="<?= $key ?>" <?= $first ? 'checked' : '' ?>>
+                        <div class="ic2"><i class="bi bi-<?= $key === 'sameday' ? 'lightning-charge' : ($key === 'express' ? 'rocket-takeoff' : 'box-seam') ?>"></i></div>
+                        <div class="meta"><b><?= e($s[0]) ?></b><span>Estimasi <?= e($s[1]) ?></span></div>
+                        <div class="price"><?= $s[2] == 0 ? '<span class="free" style="color:var(--teal)">GRATIS</span>' : rupiah($s[2]) ?></div>
+                    </label>
+                <?php $first = false; endforeach; ?>
             </div>
-            <div class="form-group">
-                <label class="form-label">Alamat Lengkap</label>
-                <textarea name="alamat" class="form-textarea" required placeholder="Jalan, kelurahan, kecamatan, kota, kode pos"></textarea>
+
+            <!-- Pembayaran -->
+            <div class="co-card">
+                <h3><i class="bi bi-wallet2"></i> Metode Pembayaran</h3>
+                <?php
+                $pays = [
+                    'transfer' => ['Transfer Bank', 'BCA, BNI, Mandiri, BRI', 'bank'],
+                    'ewallet'  => ['E-Wallet', 'GoPay, OVO, DANA, ShopeePay', 'phone'],
+                    'kartu'    => ['Kartu Kredit/Debit', 'Visa, Mastercard', 'credit-card'],
+                    'cod'      => ['COD (Bayar di Tempat)', 'Bayar tunai saat barang tiba', 'cash-coin'],
+                ];
+                $first = true; foreach ($pays as $key => $pp): ?>
+                    <label class="opt-radio <?= $first ? 'sel' : '' ?>">
+                        <input type="radio" name="pembayaran" value="<?= $key ?>" <?= $first ? 'checked' : '' ?>>
+                        <div class="ic2"><i class="bi bi-<?= $pp[2] ?>"></i></div>
+                        <div class="meta"><b><?= e($pp[0]) ?></b><span><?= e($pp[1]) ?></span></div>
+                    </label>
+                <?php $first = false; endforeach; ?>
+            </div>
+
+            <div class="co-card">
+                <h3><i class="bi bi-chat-left-text"></i> Catatan (opsional)</h3>
+                <textarea name="catatan" class="input" placeholder="Catatan untuk penjual / kurir" style="margin-bottom:0"></textarea>
             </div>
         </div>
 
-        <div class="order-summary">
-            <div class="summary-row">
-                <span class="label">Subtotal</span>
-                <span>Rp <?= number_format($total_belanja, 0, ",", "."); ?></span>
+        <!-- Ringkasan -->
+        <div>
+            <div class="summary" style="margin-bottom:16px">
+                <h3>Ringkasan Pesanan</h3>
+                <div style="max-height:240px;overflow:auto;margin-bottom:14px">
+                    <?php foreach (cart_items() as $item): ?>
+                        <div class="co-item">
+                            <img src="<?= e(product_image($item['gambar'])) ?>" alt="">
+                            <div>
+                                <div class="nm"><?= e($item['nama_produk']) ?></div>
+                                <div class="qt"><?= e($item['ukuran']) ?> · <?= $item['jumlah'] ?>x</div>
+                            </div>
+                            <div class="pr"><?= rupiah($item['harga'] * $item['jumlah']) ?></div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+                <hr class="sum-divider">
+                <div class="sum-row"><span>Subtotal</span><span><?= rupiah($subtotal) ?></span></div>
+                <div class="sum-row"><span>Ongkir</span><span id="ongkirView"><?= $ongkir_view == 0 ? '<span class="free"><i class="bi bi-truck"></i> GRATIS</span>' : rupiah($ongkir_view) ?></span></div>
+                <?php if ($diskon_view > 0): ?>
+                    <div class="sum-row"><span>Diskon Voucher</span><span style="color:var(--teal);font-weight:700">−<?= rupiah($diskon_view) ?></span></div>
+                <?php endif; ?>
+                <hr class="sum-divider">
+                <div class="sum-total"><span class="l">Total Bayar</span><span class="v" id="totalView"><?= rupiah($total_view) ?></span></div>
+                <button type="submit" name="proses_checkout" class="btn btn-primary btn-block btn-lg"><i class="bi bi-bag-check"></i> Buat Pesanan</button>
             </div>
-            <div class="summary-row">
-                <span class="label">Pengiriman</span>
-                <span style="color:#4CAF80;">Gratis</span>
-            </div>
-            <div class="summary-total">
-                <span class="label">Total Pembayaran</span>
-                <span class="value">Rp <?= number_format($total_belanja, 0, ",", "."); ?></span>
-            </div>
-            <p class="payment-note">Pembayaran tunai saat barang diterima (COD)</p>
         </div>
-
-        <button type="submit" name="proses_checkout" class="btn-submit">Selesaikan Pesanan</button>
+    </div>
     </form>
+
+    <!-- Voucher (form terpisah) -->
+    <div class="summary" style="max-width:360px;margin-left:auto;margin-top:-1px">
+        <h3 style="font-size:14px"><i class="bi bi-ticket-perforated" style="color:var(--primary)"></i> Punya Voucher?</h3>
+        <form method="POST" class="voucher-apply" style="margin-bottom:6px">
+            <input type="text" name="kode_voucher" placeholder="MASUKKAN KODE" value="<?= e($voucher['kode'] ?? '') ?>">
+            <button type="submit" name="apply_voucher" class="btn btn-accent btn-sm">Pakai</button>
+        </form>
+        <?php if ($voucher): ?>
+            <div class="voucher-hint"><i class="bi bi-check-circle-fill"></i> <?= e($voucher['deskripsi']) ?></div>
+        <?php else: ?>
+            <div style="font-size:12px;color:var(--muted)">Coba: <b>PINKLAVA</b>, <b>HEMAT10</b>, <b>GRATISONGKIR</b>, <b>NEWUSER</b></div>
+        <?php endif; ?>
+    </div>
 </div>
 
-</body>
-</html>
+<script>
+// Update ongkir & total saat metode pengiriman berubah (server tetap otoritatif)
+(function () {
+    var sub = <?= $subtotal ?>;
+    var diskon = <?= (int)$diskon_view ?>;
+    var voucherOngkirFree = <?= ($voucher && $voucher['tipe'] === 'ongkir') ? 'true' : 'false' ?>;
+    function fmt(n){ return 'Rp' + n.toLocaleString('id-ID'); }
+    document.querySelectorAll('input[name="pengiriman"]').forEach(function(r){
+        r.addEventListener('change', function(){
+            var ongkir = parseInt(r.closest('.opt-radio').dataset.ongkir || '0', 10);
+            if (voucherOngkirFree) ongkir = 0;
+            document.getElementById('ongkirView').innerHTML = ongkir === 0
+                ? '<span class="free"><i class="bi bi-truck"></i> GRATIS</span>' : fmt(ongkir);
+            var total = Math.max(0, sub + ongkir - diskon);
+            document.getElementById('totalView').textContent = fmt(total);
+        });
+    });
+})();
+</script>
+
+<?php require __DIR__ . '/includes/footer.php'; ?>
